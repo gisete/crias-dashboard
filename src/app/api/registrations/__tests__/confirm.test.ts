@@ -180,3 +180,50 @@ describe('POST /api/registrations/confirm — brevo_flag not_found', () => {
     expect(db.unmatched_submissions).toHaveLength(0);
   });
 });
+
+describe('POST /api/registrations/confirm — month and year', () => {
+  let db: Db;
+
+  beforeEach(() => {
+    process.env.WEBHOOK_SECRET = WEBHOOK_SECRET;
+    db = { registrations: [], families: [], children: [], unmatched_submissions: [], months: [] };
+    (createServerClient as jest.Mock).mockReturnValue(createFakeSupabase(db));
+  });
+
+  const januaryPayload = {
+    ...basePayload,
+    tally_submission_id: 'sub-jan',
+    submitted_at: '2026-12-17T10:00:00.000Z',
+    mes: 'janeiro',
+    brevo_flag: null,
+  };
+
+  it('files a January form sent in December under next January', async () => {
+    db.months.push(
+      { id: 'm-jan-2026', year: 2026, month: 1, status: 'archived' },
+      { id: 'm-dec-2026', year: 2026, month: 12, status: 'active' },
+      { id: 'm-jan-2027', year: 2027, month: 1, status: 'active' },
+    );
+
+    const response = await POST(buildRequest(januaryPayload));
+    expect(response.status).toBe(201);
+
+    expect(db.registrations[0]).toMatchObject({ month: 'janeiro', year: 2027, month_id: 'm-jan-2027' });
+  });
+
+  it('creates the month instead of borrowing another one when it does not exist yet', async () => {
+    db.months.push({ id: 'm-dec-2026', year: 2026, month: 12, status: 'active' });
+
+    await POST(buildRequest(januaryPayload));
+
+    const created = db.months.find((m) => m.year === 2027 && m.month === 1);
+    expect(created).toBeDefined();
+    expect(db.registrations[0]).toMatchObject({ year: 2027, month_id: created!.id });
+  });
+
+  it('gives unmatched submissions the same year', async () => {
+    await POST(buildRequest({ ...januaryPayload, brevo_flag: 'not_found' }));
+
+    expect(db.unmatched_submissions[0]).toMatchObject({ month: 'janeiro', year: 2027 });
+  });
+});
