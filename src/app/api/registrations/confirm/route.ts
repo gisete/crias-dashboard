@@ -3,7 +3,7 @@ import { createServerClient } from '@/lib/supabase/server';
 import { parsePlan } from '@/lib/plan-parser';
 import { parseDateOfBirth } from '@/lib/date-parser';
 import { normalizeDateEntry } from '@/lib/date-utils';
-import { MONTH_TO_NUMBER } from '@/lib/months';
+import { inferRegistrationYear, resolveMonthId } from '@/lib/registration-month';
 
 interface ConfirmPayload {
   tally_submission_id: string | null;
@@ -30,43 +30,6 @@ interface ConfirmPayload {
 function normalizeStringArray(value: string | null | undefined): string[] {
   if (!value) return [];
   return value.split(',').map((s) => s.trim()).filter(Boolean);
-}
-
-async function resolveMonthId(
-  supabase: ReturnType<typeof createServerClient>,
-  mes: string | null,
-  year: number,
-): Promise<string | null> {
-  const monthNumber = mes ? MONTH_TO_NUMBER[mes.toLowerCase()] : undefined;
-  if (!monthNumber) return null;
-
-  const { data: exact } = await supabase
-    .from('months')
-    .select('id')
-    .eq('year', year)
-    .eq('month', monthNumber)
-    .maybeSingle();
-
-  if (exact) return exact.id;
-
-  const { data: recent } = await supabase
-    .from('months')
-    .select('id')
-    .eq('status', 'active')
-    .order('year', { ascending: false })
-    .order('month', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  if (recent) return recent.id;
-
-  const { data: created } = await supabase
-    .from('months')
-    .insert({ year, month: monthNumber, status: 'active' })
-    .select('id')
-    .single();
-
-  return created?.id ?? null;
 }
 
 async function findOrCreateFamily(
@@ -149,20 +112,19 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const submittedDate = body.submitted_at ? new Date(body.submitted_at) : new Date();
-    const submittedYear = submittedDate.getFullYear();
+    const registrationYear = inferRegistrationYear(body.mes, body.submitted_at);
     const selectedDates = normalizeStringArray(body.datas_selecionadas).map(normalizeDateEntry);
     const parsed = body.plano ? parsePlan(body.plano) : null;
 
     if (body.brevo_flag === 'not_found') {
-      const monthId = await resolveMonthId(supabase, body.mes, submittedYear);
+      const monthId = await resolveMonthId(supabase, body.mes, registrationYear);
 
       const { data: unmatched, error: unmatchedError } = await supabase
         .from('unmatched_submissions')
         .insert({
           email: body.email,
           month: body.mes ?? '',
-          year: submittedYear,
+          year: registrationYear,
           month_id: monthId,
           plan: body.plano ?? '',
           unit_price: parsed?.unitPrice ?? 0,
@@ -191,7 +153,7 @@ export async function POST(request: NextRequest) {
     }
 
     const [monthId, familyId] = await Promise.all([
-      resolveMonthId(supabase, body.mes, submittedYear),
+      resolveMonthId(supabase, body.mes, registrationYear),
       findOrCreateFamily(supabase, body),
     ]);
 
@@ -212,7 +174,7 @@ export async function POST(request: NextRequest) {
         family_id: familyId,
         month_id: monthId,
         month: body.mes ?? '',
-        year: submittedYear,
+        year: registrationYear,
         status: 'pendente',
         tally_submission_id: body.tally_submission_id ?? null,
         submitted_at: body.submitted_at ?? null,
